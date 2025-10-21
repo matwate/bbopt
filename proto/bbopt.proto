@@ -1,0 +1,69 @@
+// bbopt.proto defines the gRPC service for black-box optimization.
+// The solver (client) sends candidate vectors to the function server (host),
+// which evaluates them and returns scalar costs. No gradients or constraints
+// are exchanged; only bounds are known to the solver.
+//
+// Key design choices:
+// - Batch evaluation via unary RPC for simplicity and low latency.
+// - Streaming variant for high-throughput scenarios with backpressure.
+// - Status enum allows signaling invalid evaluations (e.g., NaN/Inf).
+// - IDs enable out-of-order responses in streaming mode.
+// - Problem ID allows multiplexing multiple problems over one server.
+//
+// Usage: protoc --go_out=. --go-grpc_out=. proto/bbopt.proto
+syntax = "proto3";
+
+package bbopt;
+
+option go_package = "bbopt/proto";
+
+// Function service hosted by the function server.
+// Evaluates objective functions for given candidate vectors.
+service Function {
+  // Unary batch evaluation: send multiple candidates, get costs back.
+  // Suitable for moderate batch sizes (e.g., 64-1024).
+  rpc Evaluate (EvaluateRequest) returns (EvaluateResponse);
+
+  // Bidirectional streaming: continuous flow of candidates and results.
+  // Better for large budgets or variable latencies; gRPC handles backpressure.
+  rpc EvaluateStream (stream EvalIn) returns (stream EvalOut);
+}
+
+// A vector in R^n, representing a candidate solution.
+message Vector {
+  repeated double x = 1;  // Components of the vector.
+}
+
+// Request for batch evaluation.
+message EvaluateRequest {
+  string problem_id = 1;     // Optional: identifies the problem instance.
+  repeated Vector X = 2;     // List of candidate vectors to evaluate.
+}
+
+// Response with costs aligned to the request's X.
+message EvaluateResponse {
+  repeated double f = 1;     // Objective values, one per X. NaN/Inf allowed.
+  repeated Status status = 2; // Status per evaluation (aligned with f).
+  repeated int64 id = 3;     // Optional: IDs if provided in request (for matching).
+}
+
+// Input message for streaming evaluation.
+message EvalIn {
+  int64 id = 1;              // Solver-assigned ID for this candidate.
+  Vector x = 2;              // Candidate vector.
+  string problem_id = 3;     // Optional: problem identifier.
+}
+
+// Output message for streaming evaluation.
+message EvalOut {
+  int64 id = 1;              // Matches the ID from EvalIn.
+  double f = 2;              // Objective value. NaN/Inf allowed.
+  Status status = 3;         // Evaluation status.
+}
+
+// Status of an evaluation.
+enum Status {
+  OK = 0;          // Evaluation succeeded.
+  BAD_INPUT = 1;   // Invalid input (e.g., wrong dimension, out-of-bounds if enforced).
+  EVAL_ERROR = 2;  // Evaluation failed (e.g., exception, overflow).
+}
